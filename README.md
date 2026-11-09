@@ -1,6 +1,8 @@
 # Minesweeper AI (CS 4100 Final Project)
 Building a Minesweeper Agent: From Random Play to Constraint-Based Probabilistic Reasoning
+
 Agents:
+
 0. Random baseline
 1. Rule-based logic
 2. Logic + local probability
