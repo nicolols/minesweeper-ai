@@ -1,5 +1,6 @@
 from __future__ import annotations
 from dataclasses import dataclass
+from itertools import product
 from ..core import Move, Observation, neighbors
 from .base import Agent
 
@@ -120,6 +121,10 @@ class CSPAgent(Agent):
         return graph
 
     def _find_components(graph: dict[tuple, set]) -> list[set]:
+        """
+        Returns a list of connected components from a graph.
+        """
+        
         components = []
         visited = set()
 
@@ -141,8 +146,76 @@ class CSPAgent(Agent):
                 visited.add(curr)
 
             components.append(component)
-            
+
         return components
+
+    def get_component_constraints(components: list[set], constraints: list[Constraint]) -> list[list[Constraint]]:
+        """
+        Returns a list where each element is a list of constraints
+        corresponding to the component at that index in components.
+        """
+        
+        result = []
+
+        for component in components:
+            component_constraints = [
+                constraint
+                for constraint in constraints
+                if constraint.cells.issubset(component)
+            ]
+
+            result.append(component_constraints)
+
+        return result
+
+    def enumerate_component(component: set, constaints: list[Constraint]):
+        """
+        Brute force enumeration of assignments of mines to cells.
+        This does not prune during assignment, so it is exponential with 2^n possible assignments.
+
+        Returns:
+            total_solutions: the number of valid assignments
+            mine_counts: a map containing the number of valid assignments where each cell is a mine
+            solutions_by_mines: a map containing the number of valid assignments with exactly k mines
+
+        """
+
+        cells = list(component)
+        total_solutions = 0
+        mine_counts = {cell: 0 for cell in cells}
+        solutions_by_mines = {}
+
+        # Brute force assignment on mines to cells in the component
+        for assignment in product([0, 1], repeat=len(cells)):
+            assignment_map = dict(zip(cells, assignment))
+            valid = True
+
+            for constraint in constaints:
+                total = sum(assignment_map[cell] for cell in constaints.cells)
+
+                # If the number of mines in the proposed assignment does not
+                # match the number of mines defined in the constraint, then
+                # the assignment is not valid
+                if total != constraint.mines:
+                    valid = False
+                    break
+
+            if not valid:
+                continue
+
+            # If the assignment satisfies all the constraints on this component
+            # We have found one more valid assignment
+            total_solutions += 1
+            num_mines = sum(assignment)
+            # We have found one more assignment using num_mines
+            solutions_by_mines[num_mines] = solutions_by_mines.get(num_mines, 0) + 1
+
+            for cell, is_mine in assignment_map.items():
+                # We have found one more assignment where cell is a mine
+                if is_mine:
+                    mine_counts[cell] += 1
+
+        return total_solutions, mine_counts, solutions_by_mines
 
     def _update_knowledge(self, obs: Observation):
         # Remove cells that have been revealed
