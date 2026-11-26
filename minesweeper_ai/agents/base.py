@@ -10,6 +10,8 @@ from ..core import BoardConfig, Move, Observation
 
 class Agent(ABC):
     name: str = "agent"
+    config: BoardConfig
+    rng: np.random.Generator
 
     def reset(self, config: BoardConfig, rng: np.random.Generator) -> None:
         """
