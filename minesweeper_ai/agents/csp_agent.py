@@ -98,6 +98,52 @@ class CSPAgent(Agent):
 
         return constraints
 
+    def _build_graph(frontier: set, constraints: list[Constraint]) -> dict[tuple, set]:
+        """
+        Adjacency graph. Each frontier cell is a node. 
+        Two nodes are connected if they appear in the same constraint.
+        """
+        
+        graph = {cell: set() for cell in frontier}
+
+        for constraint in constraints:
+            cells = list(constraint.cells)
+
+            for i in range(len(cells)):
+                for j in range(i + 1, len(cells)):
+                    c1 = cells[i]
+                    c2 = cells[j]
+
+                    graph[c1].add(c2)
+                    graph[c2].add(c1)
+
+        return graph
+
+    def _find_components(graph: dict[tuple, set]) -> list[set]:
+        components = []
+        visited = set()
+
+        for cell in graph:
+            if cell in visited:
+                continue
+
+            stack = [cell]
+            component = set()
+
+            while stack:
+                curr = stack.pop()
+
+                if curr in visited:
+                    continue
+
+                component.add(curr)
+                stack.extend(graph[curr])
+                visited.add(curr)
+
+            components.append(component)
+            
+        return components
+
     def _update_knowledge(self, obs: Observation):
         # Remove cells that have been revealed
         self.known_safe.intersection_update(set(obs.hidden_cells))
