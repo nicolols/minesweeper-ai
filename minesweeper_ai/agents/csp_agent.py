@@ -29,18 +29,42 @@ class CSPAgent(Agent):
         cols = obs.cols
         hidden_cells = obs.hidden_cells()
 
+        # Update internal knowledge
+        self._update_knowledge(obs)
+
+        # Run cheap deterministic rules from Agent 1
+        # TODO
+        # If we found a guaranteed safe cell, reveal it
+        if self.known_safe:
+            cell = next(iter(self.known_safe))
+            return Move(cell)
+
         # Generate frontier and constraints
         frontier = self._get_frontier(obs)
         constraints = self._get_constraints(obs, self.known_mines)
 
-        # Connected components
+        # Find components
+        graph = self._build_graph(frontier, constraints)
+        components = self._find_components(graph)
 
-        # Constraint satisfaction
+        # Enumerate each component
+        component_constraints = self._get_component_constraints(components, constraints)
+
+        for component, constaints_for_component in zip(components, component_constraints):
+            result = self._enumerate_component(component, constaints_for_component)
+
+        # Combine component distributions
 
         # Probability calculation
         num_interior = rows * cols - len(frontier) - len(hidden_cells)
 
-        # Select move
+        # Update known mines and safe cells
+        # If we found a guaranteed safe cell, reveal it
+        if self.known_safe:
+            cell = next(iter(self.known_safe))
+            return Move(cell)
+        
+        # Otherwise select lowest-risk cell
         #return Move(cell=cell, is_guess=, risk=)
         raise NotImplementedError
 
@@ -149,7 +173,7 @@ class CSPAgent(Agent):
 
         return components
 
-    def get_component_constraints(components: list[set], constraints: list[Constraint]) -> list[list[Constraint]]:
+    def _get_component_constraints(components: list[set], constraints: list[Constraint]) -> list[list[Constraint]]:
         """
         Returns a list where each element is a list of constraints
         corresponding to the component at that index in components.
@@ -168,7 +192,7 @@ class CSPAgent(Agent):
 
         return result
 
-    def enumerate_component(component: set, constaints: list[Constraint]):
+    def _enumerate_component(component: set, constaints: list[Constraint]):
         """
         Brute force enumeration of assignments of mines to cells.
         This does not prune during assignment, so it is exponential with 2^n possible assignments.
