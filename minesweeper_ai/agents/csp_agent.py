@@ -16,6 +16,7 @@ class CSPAgent(Agent):
 
     def __init__(self, use_global_count: bool = True):
         self.use_global_count = use_global_count
+        self.global_mines = self.config.n_mines
         self.known_mines = set()
         self.known_safe = set()
 
@@ -62,6 +63,8 @@ class CSPAgent(Agent):
 
         # Probability calculation
         num_interior = rows * cols - len(frontier) - len(hidden_cells)
+        remaining_mines = self.global_mines - len(self.known_mines)
+        z = self._total_configurations(dp, num_interior, remaining_mines)
 
         # Update known mines and safe cells
         # If we found a guaranteed safe cell, reveal it
@@ -269,7 +272,7 @@ class CSPAgent(Agent):
 
         return dp
 
-    def total_configurations(dp, interior_count, remaining_mines):
+    def _total_configurations(dp, interior_count, remaining_mines):
         """
         Returns the total number of valid board configurations with exactly
         the given number of remaining mines.
