@@ -30,7 +30,8 @@ class CSPAgent(Agent):
         n_mines = obs.n_mines
         rows = obs.rows
         cols = obs.cols
-        hidden_cells = obs.hidden_cells()
+        hidden = obs.hidden_cells()
+        unknown = hidden - self.known_safe - self.known_mines
 
         # Update internal knowledge
         self._update_knowledge(obs)
@@ -42,8 +43,9 @@ class CSPAgent(Agent):
             cell = next(iter(self.known_safe))
             return Move(cell)
 
-        # Generate frontier and constraints
-        frontier = self._get_frontier(obs)
+        # Generate frontier, interior, and constraints
+        frontier = self._get_frontier(obs) & unknown
+        interior = unknown - frontier
         constraints = self._get_constraints(obs, self.known_mines)
 
         # Find components
@@ -62,11 +64,16 @@ class CSPAgent(Agent):
         dp = self._combine_components(distributions)
 
         # Probability calculation
-        num_interior = rows * cols - len(frontier) - len(hidden_cells)
+        num_interior = len(interior)
         remaining_mines = self.global_mines - len(self.known_mines)
-        z = self._total_configurations(dp, num_interior, remaining_mines)
+        Z = self._total_configurations(dp, num_interior, remaining_mines)
+
+        # For each cell
+        probabilities = self._calculate_probabilities(distributions, Z, remaining_mines, frontier, interior)
 
         # Update known mines and safe cells
+        self._update_deductions(probabilities)
+
         # If we found a guaranteed safe cell, reveal it
         if self.known_safe:
             cell = next(iter(self.known_safe))
@@ -200,12 +207,12 @@ class CSPAgent(Agent):
 
         return result
 
-    def _enumerate_component(component: set, constaints: list[Constraint]):
+    def _enumerate_component(component: set, constaints: list[Constraint]) -> ComponentResult:
         """
         Brute force enumeration of assignments of mines to cells.
         This does not prune during assignment, so it is exponential with 2^n possible assignments.
 
-        Returns:
+        Returns a ComponentResult where
             total_solutions: the number of valid assignments
             mine_counts: a map containing the number of valid assignments with k mines where each cell is a mine
             solutions_by_mines: a map containing the number of valid assignments with exactly k mines
@@ -246,9 +253,16 @@ class CSPAgent(Agent):
                 if is_mine:
                     mine_counts[cell][k] += 1
 
-        return total_solutions, mine_counts, solutions_by_mines
+        return ComponentResult(
+            total_solutions=total_solutions,
+            solutions_by_mines=dict(solutions_by_mines),
+            mine_counts={
+                cell: dict(counts)
+                for cell, counts in mine_counts.items()
+            }
+        )
 
-    def _combine_components(component_distributions):
+    def _combine_components(component_distributions: list[ComponentResult]) -> dict[int, int]:
         """
         Count the number of ways to assign i components such that
         they contain k mines using dynamic programming.
@@ -256,7 +270,7 @@ class CSPAgent(Agent):
         
         dp = {0: 1}
 
-        for distribution in component_distributions:
+        for _, _, distribution in component_distributions:
             new_dp = {}
 
             for existing_mines, existing_ways in dp.items():
@@ -272,7 +286,7 @@ class CSPAgent(Agent):
 
         return dp
 
-    def _total_configurations(dp, interior_count, remaining_mines):
+    def _total_configurations(dp: dict[int, int], interior_count: int, remaining_mines: int):
         """
         Returns the total number of valid board configurations with exactly
         the given number of remaining mines.
@@ -295,6 +309,30 @@ class CSPAgent(Agent):
 
         return total
 
+    def _calculate_probabilities(distributions: list[ComponentResult], dp, Z: int, M: int, frontier: set, interior: set) -> dict[tuple[int, int], float]:
+        probabilities = {}
+
+        for cell in frontier:
+            count = 0
+            for distribution in distributions:
+                cell_mine_counts = distribution.mine_counts.get(cell, None)
+                if cell_mine_counts:
+                    count += sum(cell_mine_counts.values())
+
+            probabilities[cell] = count / Z
+
+        U = len(interior)
+
+        exp_interior_mines = sum(
+            ways * comb(U, M - k) * (M - k)
+            for k, ways in dp.items()
+            if 0 <= M - k <= U
+        ) / Z
+
+        interior_prob = exp_interior_mines / U
+        for cell in interior:
+            probabilities[cell] = interior_prob
+
     def _update_knowledge(self, obs: Observation):
         # Remove cells that have been revealed
         self.known_safe.intersection_update(set(obs.hidden_cells))
@@ -311,3 +349,13 @@ class Constraint:
 
     cells: set
     mines: int
+
+@dataclass
+class ComponentResult:
+    total_solutions: int
+
+    # cell -> {k -> number of assignments with k mines where this cell is a mine}
+    mine_counts: dict[tuple[int, int], dict[int, int]]
+
+    # k -> number of valid assignments with exactly k mines
+    solutions_by_mines: dict[int, int]
