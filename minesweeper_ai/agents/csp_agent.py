@@ -310,6 +310,10 @@ class CSPAgent(Agent):
         return total
 
     def _calculate_probabilities(distributions: list[ComponentResult], dp, Z: int, M: int, frontier: set, interior: set) -> dict[tuple[int, int], float]:
+        """
+        Calculates the probabilities of frontier and interior cells being mines.
+        """
+        
         probabilities = {}
 
         for cell in frontier:
@@ -334,6 +338,10 @@ class CSPAgent(Agent):
             probabilities[cell] = interior_prob
 
     def _update_deductions(self, probabilities: dict[tuple[int, int], float]):
+        """
+        Updates internal knowledge based on the given probabilities of cells being mines.
+        """
+        
         for cell, p in probabilities.items():
             if p == 0:
                 self.known_safe.add(cell)
