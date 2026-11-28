@@ -3,7 +3,8 @@ from dataclasses import dataclass
 from itertools import product
 from collections import defaultdict
 from math import comb
-from ..core import Move, Observation, neighbors
+import numpy as np
+from ..core import BoardConfig, Move, Observation, neighbors
 from .base import Agent
 
 class CSPAgent(Agent):
@@ -16,12 +17,13 @@ class CSPAgent(Agent):
 
     def __init__(self, use_global_count: bool = True):
         self.use_global_count = use_global_count
-        self.global_mines = self.config.n_mines
+        self.global_mines = None
         self.known_mines = set()
         self.known_safe = set()
 
-    def reset(self):
-        super.reset()
+    def reset(self, config: BoardConfig, rng: np.random.Generator):
+        super().reset(config, rng)
+        self.global_mines = self.config.n_mines
         self.known_mines.clear()
         self.known_safe.clear()
 
@@ -31,7 +33,7 @@ class CSPAgent(Agent):
         rows = obs.rows
         cols = obs.cols
         hidden = obs.hidden_cells()
-        unknown = hidden - self.known_safe - self.known_mines
+        unknown = set(hidden) - self.known_safe - self.known_mines
 
         # Update internal knowledge
         self._update_knowledge(obs)
@@ -69,7 +71,7 @@ class CSPAgent(Agent):
         Z = self._total_configurations(dp, num_interior, remaining_mines)
 
         # For each cell
-        probabilities = self._calculate_probabilities(distributions, Z, remaining_mines, frontier, interior)
+        probabilities = self._calculate_probabilities(distributions, dp, Z, remaining_mines, frontier, interior)
 
         # Update known mines and safe cells
         self._update_deductions(probabilities)
@@ -83,6 +85,7 @@ class CSPAgent(Agent):
         #return Move(cell=cell, is_guess=, risk=)
         raise NotImplementedError
 
+    @staticmethod
     def _get_frontier(obs: Observation) -> set:
         """
         Returns the frontier of an observation.
@@ -103,6 +106,7 @@ class CSPAgent(Agent):
 
         return frontier
 
+    @staticmethod
     def _get_constraints(obs: Observation, known_mines: set) -> list[Constraint]:
         """
         Returns a list of constraints obtained from the given observation.
@@ -138,6 +142,7 @@ class CSPAgent(Agent):
 
         return constraints
 
+    @staticmethod
     def _build_graph(frontier: set, constraints: list[Constraint]) -> dict[tuple, set]:
         """
         Adjacency graph. Each frontier cell is a node. 
@@ -159,6 +164,7 @@ class CSPAgent(Agent):
 
         return graph
 
+    @staticmethod
     def _find_components(graph: dict[tuple, set]) -> list[set]:
         """
         Returns a list of connected components from a graph.
@@ -188,6 +194,7 @@ class CSPAgent(Agent):
 
         return components
 
+    @staticmethod
     def _get_component_constraints(components: list[set], constraints: list[Constraint]) -> list[list[Constraint]]:
         """
         Returns a list where each element is a list of constraints
@@ -207,6 +214,7 @@ class CSPAgent(Agent):
 
         return result
 
+    @staticmethod
     def _enumerate_component(component: set, constaints: list[Constraint]) -> ComponentResult:
         """
         Brute force enumeration of assignments of mines to cells.
@@ -262,6 +270,7 @@ class CSPAgent(Agent):
             }
         )
 
+    @staticmethod
     def _combine_components(component_distributions: list[ComponentResult]) -> dict[int, int]:
         """
         Count the number of ways to assign i components such that
@@ -270,11 +279,11 @@ class CSPAgent(Agent):
         
         dp = {0: 1}
 
-        for _, _, distribution in component_distributions:
+        for distribution in component_distributions:
             new_dp = {}
 
             for existing_mines, existing_ways in dp.items():
-                for component_mines, component_ways in distribution.items():
+                for component_mines, component_ways in distribution.solutions_by_mines.items():
                     total_mines = existing_mines + component_mines
 
                     new_dp[total_mines] = (
@@ -286,6 +295,7 @@ class CSPAgent(Agent):
 
         return dp
 
+    @staticmethod
     def _total_configurations(dp: dict[int, int], interior_count: int, remaining_mines: int):
         """
         Returns the total number of valid board configurations with exactly
@@ -309,6 +319,7 @@ class CSPAgent(Agent):
 
         return total
 
+    @staticmethod
     def _calculate_probabilities(distributions: list[ComponentResult], dp, Z: int, M: int, frontier: set, interior: set) -> dict[tuple[int, int], float]:
         """
         Calculates the probabilities of frontier and interior cells being mines.
@@ -337,6 +348,8 @@ class CSPAgent(Agent):
         for cell in interior:
             probabilities[cell] = interior_prob
 
+        return probabilities
+
     def _update_deductions(self, probabilities: dict[tuple[int, int], float]):
         """
         Updates internal knowledge based on the given probabilities of cells being mines.
@@ -350,7 +363,7 @@ class CSPAgent(Agent):
 
     def _update_knowledge(self, obs: Observation):
         # Remove cells that have been revealed
-        self.known_safe.intersection_update(set(obs.hidden_cells))
+        self.known_safe.intersection_update(set(obs.hidden_cells()))
 
         # Known mines should remain hidden until the game ends
         # If a known mine is revealed, something is inconsistent
