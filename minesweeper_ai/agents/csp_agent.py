@@ -333,6 +333,13 @@ class CSPAgent(Agent):
         for cell in interior:
             probabilities[cell] = interior_prob
 
+    def _update_deductions(self, probabilities: dict[tuple[int, int], float]):
+        for cell, p in probabilities.items():
+            if p == 0:
+                self.known_safe.add(cell)
+            if p == 1:
+                self.known_mines.add(cell)
+
     def _update_knowledge(self, obs: Observation):
         # Remove cells that have been revealed
         self.known_safe.intersection_update(set(obs.hidden_cells))
