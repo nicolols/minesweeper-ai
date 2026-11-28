@@ -1,6 +1,8 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from itertools import product
+from collections import defaultdict
+from math import comb
 from ..core import Move, Observation, neighbors
 from .base import Agent
 
@@ -49,11 +51,14 @@ class CSPAgent(Agent):
 
         # Enumerate each component
         component_constraints = self._get_component_constraints(components, constraints)
+        distributions = []
 
         for component, constaints_for_component in zip(components, component_constraints):
             result = self._enumerate_component(component, constaints_for_component)
+            distributions.append(result)
 
         # Combine component distributions
+        dp = self._combine_components(distributions)
 
         # Probability calculation
         num_interior = rows * cols - len(frontier) - len(hidden_cells)
@@ -199,15 +204,14 @@ class CSPAgent(Agent):
 
         Returns:
             total_solutions: the number of valid assignments
-            mine_counts: a map containing the number of valid assignments where each cell is a mine
+            mine_counts: a map containing the number of valid assignments with k mines where each cell is a mine
             solutions_by_mines: a map containing the number of valid assignments with exactly k mines
-
         """
 
         cells = list(component)
         total_solutions = 0
-        mine_counts = {cell: 0 for cell in cells}
-        solutions_by_mines = {}
+        mine_counts = {cell: defaultdict(int) for cell in cells}
+        solutions_by_mines = defaultdict(int)
 
         # Brute force assignment on mines to cells in the component
         for assignment in product([0, 1], repeat=len(cells)):
@@ -215,7 +219,7 @@ class CSPAgent(Agent):
             valid = True
 
             for constraint in constaints:
-                total = sum(assignment_map[cell] for cell in constaints.cells)
+                total = sum(assignment_map[cell] for cell in constraint.cells)
 
                 # If the number of mines in the proposed assignment does not
                 # match the number of mines defined in the constraint, then
@@ -230,16 +234,63 @@ class CSPAgent(Agent):
             # If the assignment satisfies all the constraints on this component
             # We have found one more valid assignment
             total_solutions += 1
-            num_mines = sum(assignment)
-            # We have found one more assignment using num_mines
-            solutions_by_mines[num_mines] = solutions_by_mines.get(num_mines, 0) + 1
+            k = sum(assignment)
+            # We have found one more assignment using k mines
+            solutions_by_mines[k] += 1
 
             for cell, is_mine in assignment_map.items():
-                # We have found one more assignment where cell is a mine
+                # We have found one more assignment with k mines where cell is a mine
                 if is_mine:
-                    mine_counts[cell] += 1
+                    mine_counts[cell][k] += 1
 
         return total_solutions, mine_counts, solutions_by_mines
+
+    def _combine_components(component_distributions):
+        """
+        Count the number of ways to assign i components such that
+        they contain k mines using dynamic programming.
+        """
+        
+        dp = {0: 1}
+
+        for distribution in component_distributions:
+            new_dp = {}
+
+            for existing_mines, existing_ways in dp.items():
+                for component_mines, component_ways in distribution.items():
+                    total_mines = existing_mines + component_mines
+
+                    new_dp[total_mines] = (
+                        new_dp.get(total_mines, 0)
+                        + existing_ways * component_ways
+                    )
+
+            dp = new_dp
+
+        return dp
+
+    def total_configurations(dp, interior_count, remaining_mines):
+        """
+        Returns the total number of valid board configurations with exactly
+        the given number of remaining mines.
+        
+        Summation of k mines of dp[k] * U choose (M-k)
+        where U is the number of interior cells
+        and M is the total global mine count.
+        """
+        
+        total = 0
+
+        for frontier_mines, ways in dp.items():
+            interior_mines = remaining_mines - frontier_mines
+
+            if 0 <= interior_mines <= interior_count:
+                total += ways * comb(
+                    interior_count,
+                    interior_mines
+                )
+
+        return total
 
     def _update_knowledge(self, obs: Observation):
         # Remove cells that have been revealed
