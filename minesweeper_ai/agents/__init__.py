@@ -13,7 +13,7 @@ REGISTRY = {
     "random": RandomAgent,
     # "rules": RulesAgent,
     # "local_prob": LocalProbAgent,
-    # "csp": CSPAgent,
+    "csp": CSPAgent,
 }
 
 __all__ = ["Agent", "RandomAgent", "RulesAgent", "LocalProbAgent", "CSPAgent", "REGISTRY"]
