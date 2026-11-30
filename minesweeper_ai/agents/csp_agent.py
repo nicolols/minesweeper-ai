@@ -28,62 +28,70 @@ class CSPAgent(Agent):
         self.known_safe.clear()
 
     def act(self, obs: Observation) -> Move:
-        grid = obs.grid
-        n_mines = obs.n_mines
-        rows = obs.rows
-        cols = obs.cols
-        hidden = obs.hidden_cells()
-        unknown = set(hidden) - self.known_safe - self.known_mines
-
         # Update internal knowledge
         self._update_knowledge(obs)
 
         # Run cheap deterministic rules from Agent 1
         # TODO
-        # If we found a guaranteed safe cell, reveal it
-        if self.known_safe:
-            cell = next(iter(self.known_safe))
-            return Move(cell)
-
-        # Generate frontier, interior, and constraints
-        frontier = self._get_frontier(obs) & unknown
-        interior = unknown - frontier
-        constraints = self._get_constraints(obs, self.known_mines)
-
-        # Find components
-        graph = self._build_graph(frontier, constraints)
-        components = self._find_components(graph)
-
-        # Enumerate each component
-        component_constraints = self._get_component_constraints(components, constraints)
-        distributions = []
-
-        for component, constaints_for_component in zip(components, component_constraints):
-            result = self._enumerate_component(component, constaints_for_component)
-            distributions.append(result)
-
-        # Combine component distributions
-        dp = self._combine_components(distributions)
-
-        # Probability calculation
-        num_interior = len(interior)
-        remaining_mines = self.global_mines - len(self.known_mines)
-        Z = self._total_configurations(dp, num_interior, remaining_mines)
-
-        # For each cell
-        probabilities = self._calculate_probabilities(distributions, dp, Z, remaining_mines, frontier, interior)
-
-        # Update known mines and safe cells
-        self._update_deductions(probabilities)
 
         # If we found a guaranteed safe cell, reveal it
         if self.known_safe:
             cell = next(iter(self.known_safe))
             return Move(cell)
+
+        hidden = obs.hidden_cells()
+        unknown = set(hidden) - self.known_safe - self.known_mines
+
+        while True:
+            # Generate frontier, interior, and constraints
+            frontier = self._get_frontier(obs) & unknown
+            interior = unknown - frontier
+            constraints = self._get_constraints(obs)
+
+            # Find components
+            graph = self._build_graph(frontier, constraints)
+            components = self._find_components(graph)
+
+            # Enumerate each component
+            component_constraints = self._get_component_constraints(components, constraints)
+            remaining_mines = self.global_mines - len(self.known_mines)
+            distributions = []
+
+            for component, constaints_for_component in zip(components, component_constraints):
+                result = self._enumerate_component(component, constaints_for_component, remaining_mines)
+                distributions.append(result)
+
+            # Combine component distributions
+            dp = self._combine_components(distributions)
+
+            # Probability calculation
+            num_interior = len(interior)
+            Z = self._total_configurations(dp, num_interior, remaining_mines)
+
+            # For each cell
+            probabilities = self._calculate_probabilities(distributions, dp, Z, remaining_mines, frontier, interior)
+
+            # Update known mines and safe cells
+            new_safe, new_mines = self._make_deductions(probabilities)
+
+            if not new_mines and not new_safe:
+                break
+
+            self.known_safe.update(new_safe)
+            self.known_mines.update(new_mines)
+
+            # If we found a guaranteed safe cell, reveal it
+            if self.known_safe:
+                cell = next(iter(self.known_safe))
+                return Move(cell)
         
         # Otherwise select lowest-risk cell
-        #return Move(cell=cell, is_guess=, risk=)
-        raise NotImplementedError
+        safest_cell, risk = min(
+            ((k, v) for k, v in probabilities.items() if v is not None),
+            key=lambda x: x[1],
+            default=None,
+        )
+        return Move(cell=safest_cell, is_guess=True, risk=risk)
 
     @staticmethod
     def _get_frontier(obs: Observation) -> set:
@@ -106,11 +114,10 @@ class CSPAgent(Agent):
 
         return frontier
 
-    @staticmethod
-    def _get_constraints(obs: Observation, known_mines: set) -> list[Constraint]:
+    def _get_constraints(self, obs: Observation) -> list[Constraint]:
         """
         Returns a list of constraints obtained from the given observation.
-        Known mines are not included in constraints.
+        Known mines and known safe cells are not included in constraints.
         """
 
         constraints = []
@@ -130,15 +137,29 @@ class CSPAgent(Agent):
 
                 for neighbor in neighbors(cell, rows, cols):
                     if not obs.is_revealed(neighbor):
-                        if neighbor in known_mines:
+                        if neighbor in self.known_mines:
                             known_mine_count += 1
+                        elif neighbor in self.known_safe:
+                            continue
                         else:
-                            hidden_neighbors.add(neighbors)
+                            hidden_neighbors.add(neighbor)
 
                 remaining_mines = obs.grid[r, c] - known_mine_count
 
                 if hidden_neighbors:
+                    if not 0 <= remaining_mines <= len(hidden_neighbors):
+                        raise ValueError(
+                            f"Inconsistent constraint at {(r, c)}: "
+                            f"{remaining_mines} mines among {len(hidden_neighbors)} cells. "
+                            f"Known mines: {self.known_mines}"
+                        )
+                    
                     constraints.append(Constraint(cells=hidden_neighbors, mines=remaining_mines))
+                elif remaining_mines != 0:
+                    raise ValueError(
+                        f"Inconsistent fully resolved clue at {(r, c)}: "
+                        f"{remaining_mines} mines remaining"
+                    )
 
         return constraints
 
@@ -215,10 +236,9 @@ class CSPAgent(Agent):
         return result
 
     @staticmethod
-    def _enumerate_component(component: set, constaints: list[Constraint]) -> ComponentResult:
+    def _enumerate_component(component: set, constraints: list[Constraint], max_mines: int | None = None) -> ComponentResult:
         """
-        Brute force enumeration of assignments of mines to cells.
-        This does not prune during assignment, so it is exponential with 2^n possible assignments.
+        Finds valid assignments of mines to cells satisfying all constraints using backtracking.
 
         Returns a ComponentResult where
             total_solutions: the number of valid assignments
@@ -226,40 +246,112 @@ class CSPAgent(Agent):
             solutions_by_mines: a map containing the number of valid assignments with exactly k mines
         """
 
-        cells = list(component)
+        # Result for backtracking
+        cells = sorted(component, key=lambda cell: sum(cell in constraint.cells for constraint in constraints))
         total_solutions = 0
         mine_counts = {cell: defaultdict(int) for cell in cells}
         solutions_by_mines = defaultdict(int)
 
-        # Brute force assignment on mines to cells in the component
-        for assignment in product([0, 1], repeat=len(cells)):
-            assignment_map = dict(zip(cells, assignment))
-            valid = True
+        # State for backtracking
+        # Track which constraints each cell is in
+        cell_constraints = {cell:[] for cell in cells}
+        for constraint_index, constraint in enumerate(constraints):
+            for cell in constraint.cells:
+                cell_constraints[cell].append(constraint_index)
 
-            for constraint in constaints:
-                total = sum(assignment_map[cell] for cell in constraint.cells)
+        # Track how many mines have been assigned to each constraint so far
+        assigned_mines = [0] * len(constraints)
 
-                # If the number of mines in the proposed assignment does not
-                # match the number of mines defined in the constraint, then
-                # the assignment is not valid
-                if total != constraint.mines:
-                    valid = False
-                    break
+        # Track how many cells are unassigned for each constraint so far
+        unassigned = [len(constraint.cells) for constraint in constraints]
 
-            if not valid:
-                continue
+        # Track current assignment
+        assignment = {}
 
-            # If the assignment satisfies all the constraints on this component
-            # We have found one more valid assignment
-            total_solutions += 1
-            k = sum(assignment)
-            # We have found one more assignment using k mines
-            solutions_by_mines[k] += 1
+        def is_feasible():
+            """
+            Returns True if the current assignment is a feasible partial assignment.
+            Returns False otherwise.
+            """
+            
+            for i, constraint in enumerate(constraints):
+                target = constraint.mines
+                mines = assigned_mines[i]
+                remaining = unassigned[i]
 
-            for cell, is_mine in assignment_map.items():
-                # We have found one more assignment with k mines where cell is a mine
-                if is_mine:
-                    mine_counts[cell][k] += 1
+                # If too many mines are assigned, this assignment is not valid
+                if mines > target:
+                    return False
+
+                # If there are not enough unassigned cells to reach the target 
+                # specified by the constraint, this assignment is not valid
+                if mines + remaining < target:
+                    return False
+
+            return True
+
+        def backtrack(index: int, mines_so_far: int):
+            """
+            Backtracking algorithm to find valid assignments of mines to cells
+            one cell at a time, pruning based on mine count and constraint violations.
+            Keeps track of the index of the current cell to assign
+            and the number of mines assigned so far.
+            """
+
+            nonlocal total_solutions
+
+            # If global mine count is known and the number of assigned mines
+            # exceeds the global maximum number of unassigned mines,
+            # then we brune this branch
+            if max_mines is not None and mines_so_far > max_mines:
+                return
+
+            # If all cells are assigned, check if all constraints are satisfied
+            if index == len(cells):
+                if not is_feasible():
+                    return
+                
+                # If the assignment satisfies all the constraints on this component
+                # We have found one more valid assignment
+                total_solutions += 1
+
+                # We have found one more assignment using k mines
+                k = mines_so_far
+                solutions_by_mines[k] += 1
+
+                for cell, is_mine in assignment.items():
+                    # We have found one more assignment with k mines where cell is a mine
+                    if is_mine:
+                        mine_counts[cell][k] += 1
+
+                return
+
+            # Continue with branching
+            cell = cells[index]
+
+            # Two possible choices: this cell is not a mine or this cell is a mine
+            for value in (0, 1):
+                assignment[cell] = value
+
+                for constraint_index in cell_constraints[cell]:
+                    unassigned[constraint_index] -= 1
+                    if value == 1:
+                        assigned_mines[constraint_index] += 1
+
+                # If this new assignment does not violate anything, continue searching
+                if is_feasible():
+                    backtrack(index + 1, mines_so_far + value)
+
+                # Undo choice
+                for constraint_index in cell_constraints[cell]:
+                    unassigned[constraint_index] += 1
+                    if value == 1:
+                        assigned_mines[constraint_index] -= 1
+
+                assignment.pop(cell, None)
+
+        # Start backtracking
+        backtrack(0, 0)
 
         return ComponentResult(
             total_solutions=total_solutions,
@@ -323,43 +415,74 @@ class CSPAgent(Agent):
     def _calculate_probabilities(distributions: list[ComponentResult], dp, Z: int, M: int, frontier: set, interior: set) -> dict[tuple[int, int], float]:
         """
         Calculates the probabilities of frontier and interior cells being mines.
+
+        P(x_i is a mine) = number of globally valid configurations where x_i is a mine / total number of valid configurations
+        P(interior mine) = expected number of interior mines / number of interior cells
         """
         
         probabilities = {}
 
-        for cell in frontier:
-            count = 0
-            for distribution in distributions:
-                cell_mine_counts = distribution.mine_counts.get(cell, None)
-                if cell_mine_counts:
-                    count += sum(cell_mine_counts.values())
-
-            probabilities[cell] = count / Z
+        if Z <= 0:
+            raise ValueError("Total configurations Z must be positive")
 
         U = len(interior)
 
-        exp_interior_mines = sum(
-            ways * comb(U, M - k) * (M - k)
-            for k, ways in dp.items()
-            if 0 <= M - k <= U
-        ) / Z
+        # Calculate probabilities for frontier cells
+        for i, result in enumerate(distributions):
+            other_distributions = [other for j, other in enumerate(distributions) if j != i]
+            other_dp = CSPAgent._combine_components(other_distributions)
 
-        interior_prob = exp_interior_mines / U
-        for cell in interior:
-            probabilities[cell] = interior_prob
+            # Calculate probability for each cell in component i
+            for cell, cell_mine_counts in result.mine_counts.items():
+                numerator = 0
+
+                # k = mines in this cell's own component
+                for k, cell_ways in cell_mine_counts.items():
+                    # j = mines in all the other components
+                    for j, other_ways in other_dp.items():
+                        # Mines remaining for interior cells
+                        interior_mines = M - k - j
+
+                        if 0 <= interior_mines <= U:
+                            interior_ways = comb(U, interior_mines)
+                            numerator += cell_ways * other_ways * interior_ways
+
+                probabilities[cell] = numerator / Z
+
+        # Calculate probabilities for interior cells
+        if U > 0:
+            exp_interior_mines_numerator = 0
+
+            for k, ways in dp.items():
+                interior_mines = M - k
+
+                if 0 <= interior_mines <= U:
+                    exp_interior_mines_numerator += ways * comb(U, interior_mines) * interior_mines
+
+            exp_interior_mines = exp_interior_mines_numerator / Z
+            interior_prob = exp_interior_mines / U
+
+            for cell in interior:
+                probabilities[cell] = interior_prob
 
         return probabilities
 
-    def _update_deductions(self, probabilities: dict[tuple[int, int], float]):
+    @staticmethod
+    def _make_deductions(probabilities: dict[tuple[int, int], float]) -> tuple[set, set]:
         """
         Updates internal knowledge based on the given probabilities of cells being mines.
         """
+
+        new_safe = set()
+        new_mines = set()
         
         for cell, p in probabilities.items():
             if p == 0:
-                self.known_safe.add(cell)
+                new_safe.add(cell)
             if p == 1:
-                self.known_mines.add(cell)
+                new_mines.add(cell)
+
+        return new_safe, new_mines
 
     def _update_knowledge(self, obs: Observation):
         # Remove cells that have been revealed
