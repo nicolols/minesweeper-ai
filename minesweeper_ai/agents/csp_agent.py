@@ -1,79 +1,47 @@
 from __future__ import annotations
 from dataclasses import dataclass
-from itertools import product
 from collections import defaultdict
 from math import comb
 import numpy as np
+from minesweeper_ai.agents.rules_agent import RulesAgent
 from ..core import BoardConfig, Move, Observation, neighbors
-from .base import Agent
 
-class CSPAgent(Agent):
+class CSPAgent(RulesAgent):
     """
     Agent 3: exact frontier enumeration + global mine-count weighting
-    
-    TODO
     """
     name = "csp"
 
     def __init__(self, use_global_count: bool = True):
         self.use_global_count = use_global_count
         self.global_mines = None
-        self.known_mines = set()
-        self.known_safe = set()
 
     def reset(self, config: BoardConfig, rng: np.random.Generator):
         super().reset(config, rng)
-        self.global_mines = self.config.n_mines
-        self.known_mines.clear()
-        self.known_safe.clear()
+        if self.use_global_count:
+            self.global_mines = self.config.n_mines
 
     def act(self, obs: Observation) -> Move:
-        # Update internal knowledge
-        self._update_knowledge(obs)
-
-        # Run cheap deterministic rules from Agent 1
-        # TODO
-
-        # If we found a guaranteed safe cell, reveal it
-        if self.known_safe:
-            cell = next(iter(self.known_safe))
-            return Move(cell)
-
-        hidden = obs.hidden_cells()
-        unknown = set(hidden) - self.known_safe - self.known_mines
-
         while True:
-            # Generate frontier, interior, and constraints
-            frontier = self._get_frontier(obs) & unknown
-            interior = unknown - frontier
-            constraints = self._get_constraints(obs)
+            # Run cheap deterministic rules from Agent 1
+            self._deduce(obs)
 
-            # Find components
-            graph = self._build_graph(frontier, constraints)
-            components = self._find_components(graph)
+            # Update internal knowledge
+            self._update_knowledge(obs)
 
-            # Enumerate each component
-            component_constraints = self._get_component_constraints(components, constraints)
-            remaining_mines = self.global_mines - len(self.known_mines)
-            distributions = []
+            # If we found a guaranteed safe cell, reveal it
+            if self.known_safe:
+                cell = next(iter(self.known_safe))
+                return Move(cell)
 
-            for component, constaints_for_component in zip(components, component_constraints):
-                result = self._enumerate_component(component, constaints_for_component, remaining_mines)
-                distributions.append(result)
-
-            # Combine component distributions
-            dp = self._combine_components(distributions)
-
-            # Probability calculation
-            num_interior = len(interior)
-            Z = self._total_configurations(dp, num_interior, remaining_mines)
-
-            # For each cell
-            probabilities = self._calculate_probabilities(distributions, dp, Z, remaining_mines, frontier, interior)
+            # Otherwise, if there is no deterministic safe move, run CSP enumeration
+            # Get probability of each cell being a mine
+            probabilities = self._solve_csp(obs)
 
             # Update known mines and safe cells
             new_safe, new_mines = self._make_deductions(probabilities)
 
+            # If no new knowledge is gained, we must make a guess
             if not new_mines and not new_safe:
                 break
 
@@ -91,7 +59,42 @@ class CSPAgent(Agent):
             key=lambda x: x[1],
             default=None,
         )
+
         return Move(cell=safest_cell, is_guess=True, risk=risk)
+
+    def _solve_csp(self, obs: Observation) -> dict[tuple[int, int], float]:
+        hidden = obs.hidden_cells()
+        unknown = set(hidden) - self.known_safe - self.known_mines
+
+        # Generate frontier, interior, and constraints
+        frontier = self._get_frontier(obs) & unknown
+        interior = unknown - frontier
+        constraints = self._get_constraints(obs)
+
+        # Find components
+        graph = self._build_graph(frontier, constraints)
+        components = self._find_components(graph)
+
+        # Enumerate each component
+        component_constraints = self._get_component_constraints(components, constraints)
+        remaining_mines = self.global_mines - len(self.known_mines)
+        distributions = []
+
+        for component, constaints_for_component in zip(components, component_constraints):
+            result = self._enumerate_component(component, constaints_for_component, remaining_mines)
+            distributions.append(result)
+
+        # Combine component distributions
+        dp = self._combine_components(distributions)
+
+        # Probability calculation
+        num_interior = len(interior)
+        Z = self._total_configurations(dp, num_interior, remaining_mines)
+
+        # For each cell
+        probabilities = self._calculate_probabilities(distributions, dp, Z, remaining_mines, interior)
+
+        return probabilities
 
     @staticmethod
     def _get_frontier(obs: Observation) -> set:
@@ -412,7 +415,7 @@ class CSPAgent(Agent):
         return total
 
     @staticmethod
-    def _calculate_probabilities(distributions: list[ComponentResult], dp, Z: int, M: int, frontier: set, interior: set) -> dict[tuple[int, int], float]:
+    def _calculate_probabilities(distributions: list[ComponentResult], dp, Z: int, M: int, interior: set) -> dict[tuple[int, int], float]:
         """
         Calculates the probabilities of frontier and interior cells being mines.
 

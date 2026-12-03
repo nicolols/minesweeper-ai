@@ -12,15 +12,15 @@ class RulesAgent(Agent):
 
     def reset(self, config: BoardConfig, rng: np.random.Generator):
         super().reset(config, rng)
-        self.mines: set[Cell] = set() # internally flagged mines
-        self.safe: set[Cell] = set() # safe cells not revealed yet
+        self.known_mines: set[Cell] = set() # internally flagged mines
+        self.known_safe: set[Cell] = set() # safe cells not revealed yet
 
     def act(self, obs: Observation) -> Move:
         self._deduce(obs)
 
         # If we found a guaranteed safe cell, reveal it
-        while self.safe:
-            cell = self.safe.pop()
+        while self.known_safe:
+            cell = self.known_safe.pop()
             if not obs.is_revealed(cell):
                 return Move(cell)
 
@@ -38,8 +38,8 @@ class RulesAgent(Agent):
                 if n < 0:
                     continue
                 nbs = self._unrevealed_neighbors((r, c), obs)
-                hidden = frozenset(x for x in nbs if x not in self.mines and x not in self.safe)
-                known = sum(1 for x in nbs if x in self.mines)
+                hidden = frozenset(x for x in nbs if x not in self.known_mines and x not in self.known_safe)
+                known = sum(1 for x in nbs if x in self.known_mines)
                 if hidden: 
                     output.append((hidden, n - known))
         return output
@@ -52,14 +52,14 @@ class RulesAgent(Agent):
             changed = False
             for hidden, remaining in constraints:
                 if remaining == 0:      # rule 2: if no more hidden mines, rest are safe
-                    new = hidden - self.safe
+                    new = hidden - self.known_safe
                     if new:
-                        self.safe.update(new)
+                        self.known_safe.update(new)
                         changed = True
                 elif remaining == len(hidden):      # rule 1: if hidden spaces == remaining mines, all are mines
-                    new = hidden - self.mines
+                    new = hidden - self.known_mines
                     if new:
-                        self.mines.update(new)
+                        self.known_mines.update(new)
                         changed = True
                         
             # rule 3: subset rule; if one constraint is completely contained
@@ -72,19 +72,19 @@ class RulesAgent(Agent):
                         diff = s2 - s1
                         k = n2 - n1
                         if k == 0:
-                            new = diff - self.safe
+                            new = diff - self.known_safe
                             if new:
-                                self.safe.update(new)
+                                self.known_safe.update(new)
                                 changed = True
                         elif k == len(diff):
-                            new = diff - self.mines
+                            new = diff - self.known_mines
                             if new:
-                                self.mines.update(new)
+                                self.known_mines.update(new)
                                 changed = True
 
     def _guess(self, obs: Observation) -> Move:
         # Returns a guess with calculated risk
-        candidates = [c for c in obs.hidden_cells() if c not in self.mines and c not in self.safe]
+        candidates = [c for c in obs.hidden_cells() if c not in self.known_mines and c not in self.known_safe]
         cell = candidates[self.rng.integers(len(candidates))]
-        risk = (obs.n_mines - len(self.mines)) / len(candidates)
+        risk = (obs.n_mines - len(self.known_mines)) / len(candidates)
         return Move(cell, is_guess=True, risk=risk)
