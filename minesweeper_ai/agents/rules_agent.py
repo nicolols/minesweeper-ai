@@ -7,8 +7,6 @@ from .base import Agent
 class RulesAgent(Agent):
     """
     Agent 1: deterministic deduction rules, random guess when stuck
-
-    TODO
     """
     name = "rules"
 
@@ -18,7 +16,6 @@ class RulesAgent(Agent):
         self.safe: set[Cell] = set() # safe cells not revealed yet
 
     def act(self, obs: Observation) -> Move:
-        #TODO implement _deduce(obs)
         self._deduce(obs)
 
         # If we found a guaranteed safe cell, reveal it
@@ -33,7 +30,7 @@ class RulesAgent(Agent):
         return [nb for nb in neighbors(cell, obs.rows, obs.cols) if not obs.is_revealed(nb)]
 
     def _constraints(self, obs: Observation) -> list[tuple[frozenset[Cell], int]]:
-        # Returns a list of (hidden_neihbors, remaining_mines) per revealed number cell.
+        # Returns a list of (hidden_neighbors, remaining_mines) per revealed number cell
         output = []
         for r in range(obs.rows):
             for c in range(obs.cols):
@@ -41,7 +38,7 @@ class RulesAgent(Agent):
                 if n < 0:
                     continue
                 nbs = self._unrevealed_neighbors((r, c), obs)
-                hidden = frozenset(x for x in nbs if x not in self.mines)
+                hidden = frozenset(x for x in nbs if x not in self.mines and x not in self.safe)
                 known = sum(1 for x in nbs if x in self.mines)
                 if hidden: 
                     output.append((hidden, n - known))
@@ -64,6 +61,11 @@ class RulesAgent(Agent):
                     if new:
                         self.mines.update(new)
                         changed = True
+                        
+            # rule 3: subset rule; if one constraint is completely contained
+            # within another, you can subtract the smaller group from the larger
+            # group and the difference in mine counts equals the exact number 
+            # of mines in those extra cells
             for s1, n1 in constraints:
                 for s2, n2 in constraints:
                     if s1 <  s2:
@@ -82,7 +84,7 @@ class RulesAgent(Agent):
 
     def _guess(self, obs: Observation) -> Move:
         # Returns a guess with calculated risk
-        candidates = [c for c in obs.hidden_cells() if c not in self.mines]
+        candidates = [c for c in obs.hidden_cells() if c not in self.mines and c not in self.safe]
         cell = candidates[self.rng.integers(len(candidates))]
         risk = (obs.n_mines - len(self.mines)) / len(candidates)
         return Move(cell, is_guess=True, risk=risk)
