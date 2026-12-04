@@ -23,7 +23,6 @@ minesweeper_ai/
     local_prob_agent.py  Agent 2
     csp_agent.py     Agent 3
     __init__.py      REGISTRY used by the CLI
-tests/           engine, harness, and agent tests
 results/         CSV output (git ignored)
 ```
 

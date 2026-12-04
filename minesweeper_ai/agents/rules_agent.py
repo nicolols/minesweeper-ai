@@ -3,7 +3,6 @@ import numpy as np
 from ..core import BoardConfig, Cell, Move, Observation, neighbors
 from .base import Agent
 
-
 class RulesAgent(Agent):
     """
     Agent 1: deterministic deduction rules, random guess when stuck

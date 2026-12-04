@@ -1,11 +1,8 @@
 from __future__ import annotations
 import math
-
 from ..core import Cell, Move, Observation
 from minesweeper_ai.agents.rules_agent import RulesAgent
 import numpy as np
-
-
 
 class LocalProbAgent(RulesAgent):
     """
@@ -35,4 +32,3 @@ class LocalProbAgent(RulesAgent):
         ties = [c for c in candidates if math.isclose(risk[c], best)]
         chosen = ties[int(self.rng.integers(len(ties)))]
         return Move(chosen, is_guess = True, risk = risk[chosen])
-
