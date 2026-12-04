@@ -12,7 +12,7 @@ from .rules_agent import RulesAgent
 REGISTRY = {
     "random": RandomAgent,
     "rules": RulesAgent,
-    # "local_prob": LocalProbAgent,
+    "local_prob": LocalProbAgent,
     "csp": CSPAgent,
 }
 
