@@ -6,6 +6,7 @@ minesweeper_ai/core.py
 minesweeper_ai/engine.py
 minesweeper_ai/gui.py
 minesweeper_ai/harness.py
+minesweeper_ai/viewer.py
 minesweeper_ai.egg-info/PKG-INFO
 minesweeper_ai.egg-info/SOURCES.txt
 minesweeper_ai.egg-info/dependency_links.txt

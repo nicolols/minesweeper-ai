@@ -15,6 +15,7 @@ minesweeper_ai/
   engine.py      MinesweeperEnv (reset/step, mines placed after first click)
   harness.py     run_game / run_experiment, GameRecord, Wilson CI, CSV logging
   gui.py         Graphical user interface for Minesweeper
+  viewer.py      Analysis tool for agent failures
   cli.py         python -m minesweeper_ai.cli --agent random --board beginner --games 1000
   agents/
     base.py          Agent interface (reset, act -> Move)

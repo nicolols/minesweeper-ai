@@ -38,7 +38,7 @@ class GameRecord:
 def default_first_click(config: BoardConfig) -> Cell:
     return (config.rows // 2, config.cols // 2)
 
-def run_game(agent: Agent, config: BoardConfig, seed: int, first_click: Cell | None = None) -> GameRecord:
+def run_game(agent: Agent, config: BoardConfig, seed: int, first_click: Cell | None = None, trace: dict | None = None) -> GameRecord:
     env = MinesweeperEnv(config)
     obs, _ = env.reset(seed=seed)
     agent.reset(config, np.random.default_rng([seed, 1]))
@@ -50,18 +50,24 @@ def run_game(agent: Agent, config: BoardConfig, seed: int, first_click: Cell | N
     survived = 0
     guess_log: list[tuple[float | None, bool]] = []
     loss_kind = ""
+    history = []
 
     while not terminated:
         move = agent.act(obs)
+        prev_board = obs.grid
         obs, _, terminated, _, info = env.step(move.cell)
         n_moves += 1
         hit = info["status"] == "lost"
+        history.append({"grid": prev_board, "move": move, "died": hit})
         if move.is_guess:
             n_guesses += 1
             survived += 0 if hit else 1
             guess_log.append((move.risk, hit))
         if hit:
             loss_kind = "guess" if move.is_guess else "unsound"
+        if trace is not None:
+            trace["history"] = history
+            trace["mines"] = env.debug_mines()
 
     return GameRecord(
         agent=agent.name, seed=seed, rows=config.rows, cols=config.cols,
