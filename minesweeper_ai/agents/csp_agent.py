@@ -96,8 +96,7 @@ class CSPAgent(RulesAgent):
 
         return probabilities
 
-    @staticmethod
-    def _get_frontier(obs: Observation) -> set:
+    def _get_frontier(self, obs: Observation) -> set:
         """
         Returns the frontier of an observation.
         The frontier is the set of hidden cells adjacent to a revealed number.
@@ -107,13 +106,10 @@ class CSPAgent(RulesAgent):
         cols = obs.cols
         frontier = set()
         
-        for r in range(rows):
-            for c in range (cols):
-                cell = (r, c)
-                if obs.is_revealed(cell):
-                    for neighbor in neighbors(cell, rows, cols):
-                        if not obs.is_revealed(neighbor):
-                            frontier.add(neighbor)
+        for cell in self._clue_cells(obs):
+            for neighbor in neighbors(cell, rows, cols):
+                if not obs.is_revealed(neighbor):
+                    frontier.add(neighbor)
 
         return frontier
 
@@ -128,41 +124,36 @@ class CSPAgent(RulesAgent):
         rows = obs.rows
         cols = obs.cols
 
-        for r in range(rows):
-            for c in range(cols):
-                cell = (r, c)
+        for cell in self._clue_cells(obs):
+            r, c = cell
+            hidden_neighbors = set()
+            known_mine_count = 0
 
-                if not obs.is_revealed(cell):
-                    continue
+            for neighbor in neighbors(cell, rows, cols):
+                if not obs.is_revealed(neighbor):
+                    if neighbor in self.known_mines:
+                        known_mine_count += 1
+                    elif neighbor in self.known_safe:
+                        continue
+                    else:
+                        hidden_neighbors.add(neighbor)
 
-                hidden_neighbors = set()
-                known_mine_count = 0
+            remaining_mines = obs.grid[r, c] - known_mine_count
 
-                for neighbor in neighbors(cell, rows, cols):
-                    if not obs.is_revealed(neighbor):
-                        if neighbor in self.known_mines:
-                            known_mine_count += 1
-                        elif neighbor in self.known_safe:
-                            continue
-                        else:
-                            hidden_neighbors.add(neighbor)
-
-                remaining_mines = obs.grid[r, c] - known_mine_count
-
-                if hidden_neighbors:
-                    if not 0 <= remaining_mines <= len(hidden_neighbors):
-                        raise ValueError(
-                            f"Inconsistent constraint at {(r, c)}: "
-                            f"{remaining_mines} mines among {len(hidden_neighbors)} cells. "
-                            f"Known mines: {self.known_mines}"
-                        )
-                    
-                    constraints.append(Constraint(cells=hidden_neighbors, mines=remaining_mines))
-                elif remaining_mines != 0:
+            if hidden_neighbors:
+                if not 0 <= remaining_mines <= len(hidden_neighbors):
                     raise ValueError(
-                        f"Inconsistent fully resolved clue at {(r, c)}: "
-                        f"{remaining_mines} mines remaining"
+                        f"Inconsistent constraint at {(r, c)}: "
+                        f"{remaining_mines} mines among {len(hidden_neighbors)} cells. "
+                        f"Known mines: {self.known_mines}"
                     )
+                
+                constraints.append(Constraint(cells=hidden_neighbors, mines=remaining_mines))
+            elif remaining_mines != 0:
+                raise ValueError(
+                    f"Inconsistent fully resolved clue at {(r, c)}: "
+                    f"{remaining_mines} mines remaining"
+                )
 
         return constraints
 
@@ -249,58 +240,52 @@ class CSPAgent(RulesAgent):
             solutions_by_mines: a map containing the number of valid assignments with exactly k mines
         """
 
-        # Result for backtracking
-        cells = sorted(component, key=lambda cell: sum(cell in constraint.cells for constraint in constraints))
-        total_solutions = 0
-        mine_counts = {cell: defaultdict(int) for cell in cells}
-        solutions_by_mines = defaultdict(int)
+        # Remove duplicate constraints
+        unique = {}
+        for constraint in constraints:
+            unique[(frozenset(constraint.cells), constraint.mines)] = constraint
+        constraints = list(unique.values())
 
-        # State for backtracking
-        # Track which constraints each cell is in
-        cell_constraints = {cell:[] for cell in cells}
+        # Map cell to constraint indices
+        cell_constraints = {cell: [] for cell in component}
         for constraint_index, constraint in enumerate(constraints):
             for cell in constraint.cells:
                 cell_constraints[cell].append(constraint_index)
 
-        # Track how many mines have been assigned to each constraint so far
+        # Order cells so each next cell shares a constraint with an earlier one
+        # (BFS, most-constrained seed first). Constraints complete early
+        # and prune the search tree sooner than an arbitrary order.
+        cells = []
+        seen = set()
+        for seed in sorted(component, key=lambda c: -len(cell_constraints[c])):
+            if seed in seen:
+                continue
+            seen.add(seed)
+            queue = [seed]
+            queue_index = 0
+            while queue_index < len(queue):
+                cur = queue[queue_index]; queue_index += 1
+                cells.append(cur)
+                next = set()
+                for constraint_index in cell_constraints[cur]:
+                    next.update(constraints[constraint_index].cells)
+                for neighbor in sorted(next - seen, key=lambda c: -len(cell_constraints[c])):
+                    seen.add(neighbor)
+                    queue.append(neighbor)
+
+        n = len(cells)
+        cell_cons = [cell_constraints[cell] for cell in cells]
+        targets = [constraint.mines for constraint in constraints]
         assigned_mines = [0] * len(constraints)
-
-        # Track how many cells are unassigned for each constraint so far
         unassigned = [len(constraint.cells) for constraint in constraints]
+        assignment = [0] * n
 
-        # Track current assignment
-        assignment = {}
-
-        def is_feasible():
-            """
-            Returns True if the current assignment is a feasible partial assignment.
-            Returns False otherwise.
-            """
-            
-            for i, constraint in enumerate(constraints):
-                target = constraint.mines
-                mines = assigned_mines[i]
-                remaining = unassigned[i]
-
-                # If too many mines are assigned, this assignment is not valid
-                if mines > target:
-                    return False
-
-                # If there are not enough unassigned cells to reach the target 
-                # specified by the constraint, this assignment is not valid
-                if mines + remaining < target:
-                    return False
-
-            return True
+        # Result for backtracking
+        total_solutions = 0
+        solutions_by_mines = defaultdict(int)
+        mine_counts = [defaultdict(int) for _ in range(n)]
 
         def backtrack(index: int, mines_so_far: int):
-            """
-            Backtracking algorithm to find valid assignments of mines to cells
-            one cell at a time, pruning based on mine count and constraint violations.
-            Keeps track of the index of the current cell to assign
-            and the number of mines assigned so far.
-            """
-
             nonlocal total_solutions
 
             # If global mine count is known and the number of assigned mines
@@ -310,10 +295,7 @@ class CSPAgent(RulesAgent):
                 return
 
             # If all cells are assigned, check if all constraints are satisfied
-            if index == len(cells):
-                if not is_feasible():
-                    return
-                
+            if index == n:
                 # If the assignment satisfies all the constraints on this component
                 # We have found one more valid assignment
                 total_solutions += 1
@@ -321,38 +303,49 @@ class CSPAgent(RulesAgent):
                 # We have found one more assignment using k mines
                 k = mines_so_far
                 solutions_by_mines[k] += 1
-
-                for cell, is_mine in assignment.items():
+                for i in range(n):
                     # We have found one more assignment with k mines where cell is a mine
-                    if is_mine:
-                        mine_counts[cell][k] += 1
-
+                    if assignment[i]:
+                        mine_counts[i][k] += 1
                 return
 
             # Continue with branching
-            cell = cells[index]
+            touching = cell_cons[index]
 
             # Two possible choices: this cell is not a mine or this cell is a mine
             for value in (0, 1):
-                assignment[cell] = value
-
-                for constraint_index in cell_constraints[cell]:
+                ok = True
+                for constraint_index in touching:
                     unassigned[constraint_index] -= 1
-                    if value == 1:
-                        assigned_mines[constraint_index] += 1
+                    assigned_mines[constraint_index] += value
 
-                # If this new assignment does not violate anything, continue searching
-                if is_feasible():
+                # Only constraints containing this cell can have changed
+                for constraint_index in touching:
+                    target = targets[constraint_index]
+                    mines = assigned_mines[constraint_index]
+                    remaining = unassigned[constraint_index]
+
+                    # If too many mines are assigned, this assignment is not valid
+                    if mines > target:
+                        ok = False
+                        break
+
+                    # If there are not enough unassigned cells to reach the target 
+                    # specified by the constraint, this assignment is not valid
+                    if mines + remaining < target:
+                        ok = False
+                        break
+
+                if ok:
+                    assignment[index] = value
                     backtrack(index + 1, mines_so_far + value)
+                    assignment[index] = 0
 
                 # Undo choice
-                for constraint_index in cell_constraints[cell]:
+                for constraint_index in touching:
                     unassigned[constraint_index] += 1
-                    if value == 1:
-                        assigned_mines[constraint_index] -= 1
-
-                assignment.pop(cell, None)
-
+                    assigned_mines[constraint_index] -= value
+        
         # Start backtracking
         backtrack(0, 0)
 
@@ -360,8 +353,7 @@ class CSPAgent(RulesAgent):
             total_solutions=total_solutions,
             solutions_by_mines=dict(solutions_by_mines),
             mine_counts={
-                cell: dict(counts)
-                for cell, counts in mine_counts.items()
+                cells[i]: dict(mine_counts[i]) for i in range(n)
             }
         )
 

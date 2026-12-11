@@ -25,22 +25,35 @@ class RulesAgent(Agent):
 
         return self._guess(obs)
 
+    @staticmethod
+    def _clue_cells(obs: Observation) -> list[Cell]:
+        """
+        Returns the revealed cells that have at least one hidden neighbor (the only ones that give constraints).
+        """
+        
+        hidden = (obs.grid < 0).astype(np.int8)
+        padded = np.pad(hidden, 1)
+        rows, cols = hidden.shape
+        count = sum(
+            padded[1 + dr:1 + dr + rows, 1 + dc:1 + dc + cols]
+            for dr in (-1, 0, 1) for dc in (-1, 0, 1) if dr or dc
+        )
+        r, c = np.nonzero((obs.grid >= 0) & (count > 0))
+        return list(zip(r.tolist(), c.tolist()))
+
     def _unrevealed_neighbors(self, cell: Cell, obs: Observation) -> list[Cell]:
         return [nb for nb in neighbors(cell, obs.rows, obs.cols) if not obs.is_revealed(nb)]
 
     def _constraints(self, obs: Observation) -> list[tuple[frozenset[Cell], int]]:
         # Returns a list of (hidden_neighbors, remaining_mines) per revealed number cell
         output = []
-        for r in range(obs.rows):
-            for c in range(obs.cols):
-                n = int(obs.grid[r, c])
-                if n < 0:
-                    continue
-                nbs = self._unrevealed_neighbors((r, c), obs)
-                hidden = frozenset(x for x in nbs if x not in self.known_mines and x not in self.known_safe)
-                known = sum(1 for x in nbs if x in self.known_mines)
-                if hidden: 
-                    output.append((hidden, n - known))
+        for r, c in self._clue_cells(obs):
+            n = int(obs.grid[r, c])
+            nbs = self._unrevealed_neighbors((r, c), obs)
+            hidden = frozenset(x for x in nbs if x not in self.known_mines and x not in self.known_safe)
+            known = sum(1 for x in nbs if x in self.known_mines)
+            if hidden:
+                output.append((hidden, n - known))
         return output
 
     def _deduce(self, obs: Observation):
